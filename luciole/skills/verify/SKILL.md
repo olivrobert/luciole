@@ -3,7 +3,7 @@ name: verify
 description: Verify code quality constraints from the configured quality root. Accepts files, directories, or uses git diff by default.
 argument-hint: "[file1 file2 …] [dir/ …] [--engine=agent|jev] [--ticket=<name>] [--reports=<dir>] [--out=<path>] (empty = git diff)"
 allowed-tools: Bash(node ${CLAUDE_PLUGIN_ROOT}/bin/quality-config *), Bash(node ${CLAUDE_PLUGIN_ROOT}/bin/constraint-check *), Bash(node ${CLAUDE_PLUGIN_ROOT}/bin/constraint-report *), Bash(node ${CLAUDE_PLUGIN_ROOT}/skills/verify/scripts/match-constraints.js), Read, Agent, Write
-model: opus
+model: sonnet
 ---
 
 # Constraints Checker (Orchestrator)
