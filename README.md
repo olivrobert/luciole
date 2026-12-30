@@ -199,6 +199,13 @@ QUALITY_VERIFY_ENGINE=agent   # or jev
 A developer who needs different values puts them in `.luciole.local.env`.
 Precedence: process environment, `.luciole.local.env`, `.luciole.env`.
 
+`QUALITY_VERIFY_GROUPING=exact` is for projects with cross-cutting constraints (all PHP, or
+PHP + Twig + XLIFF). The default, `merged`, merges constraints that share files, then
+aims for 5 groups, so agents also check rules against files they do not target. `exact`
+makes one group per file type and set of applicable constraints: each file is checked once,
+against its own rules only. There are more groups, dispatched 5 agents at a time. The `jev`
+engine works file by file and is not affected.
+
 ## Applying constraints
 
 Three ways, combinable:

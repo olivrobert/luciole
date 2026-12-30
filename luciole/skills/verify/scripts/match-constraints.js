@@ -17,6 +17,7 @@
 //   "sweep": {...},              // --sweep mode ONLY
 //   "run_ts": "20260726-141530", "branch": "feat/x",
 //   "diffs": { "path/file.php": "<hunks git diff HEAD>" },   // git mode, {} otherwise
+//   "max_parallel_agents": 5,   // QUALITY_VERIFY_GROUPING=exact ONLY
 //   "agent_groups": [...], "advisory": {...}, "diffs_truncated": [...], "feedback": [...]
 // }
 //
@@ -60,13 +61,14 @@ const path = require('path')
 const crypto = require('crypto')
 const { execFileSync } = require('child_process')
 const { compileRule, globMatcher, parseConstraintFile, parseStaticRule, regexError, semanticIdentityText } = require('../../../lib/parse-constraints.js')
-const { constraintsDir } = require('../../../lib/project-paths.js')
+const { constraintsDir, verifyGrouping } = require('../../../lib/project-paths.js')
 
 const VIOLATION_MAX_LINES = 20 // line numbers listed per violation (`lines_total` keeps the real count)
 
 // Grouping (formerly group-constraints.py)
 const MAX_GROUPS = 5
 const OVERLAP = 0.30 // ratio against the smaller set
+const MAX_PARALLEL_AGENTS = 5 // exact grouping only: agents per wave, not a cap on groups
 const INLINE_MAX_FILES = 2
 const INLINE_MAX_MUST = 2
 const DIFF_MAX_LINES = 400
@@ -286,6 +288,51 @@ function overlapCond(a, b) {
   return inter / Math.min(a.files.length, b.files.length) >= OVERLAP
 }
 
+// Legacy grouping: merges constraints that share files, then merges down to MAX_GROUPS.
+function mergedGroups(groups) {
+  groups = mergePass(groups, forcedCond)
+  groups = mergePass(groups, overlapCond)
+
+  // ceiling: repeatedly merge the two smallest compatible groups
+  while (groups.length > MAX_GROUPS) {
+    groups.sort((a, b) => a.files.length - b.files.length)
+    let hit = false
+    for (let i = 0; i < groups.length && !hit; i++) {
+      for (let j = i + 1; j < groups.length; j++) {
+        if (compatible(groups[i], groups[j])) {
+          const merged = mergeGroups(groups[i], groups[j])
+          groups = groups.filter((_, k) => k !== i && k !== j)
+          groups.push(merged)
+          hit = true
+          break
+        }
+      }
+    }
+    if (!hit) break // no more compatible pair
+  }
+  return groups
+}
+
+// Exact grouping (QUALITY_VERIFY_GROUPING=exact): one group per file type and set of
+// constraints that apply. A cross-cutting constraint thus joins each specialized group for the
+// files it targets, and files it alone targets get their own group. Every file is in exactly
+// one group, with exactly its rules: no useless check, no duplicate finding.
+function exactGroups(groups) {
+  const byFile = new Map()
+  for (const g of groups) {
+    for (const f of g.files) byFile.set(f, (byFile.get(f) || []).concat(g))
+  }
+  const out = new Map()
+  for (const f of [...byFile.keys()].sort()) {
+    const applied = byFile.get(f)
+    const names = applied.flatMap((g) => g.names)
+    const key = JSON.stringify([...exts([f]), ...names])
+    if (!out.has(key)) out.set(key, { names, files: [], rules: Object.assign({}, ...applied.map((g) => g.rules)) })
+    out.get(key).files.push(f)
+  }
+  return [...out.values()]
+}
+
 /**
  * Stable identity of a rule that has no ID of its own.
  *
@@ -364,7 +411,7 @@ function countLines(s) {
   return s.replace(/\n$/, '').split('\n').length
 }
 
-function postProcess(data) {
+function postProcess(data, grouping) {
   const constraints = data.constraints || {}
 
   const advisory = {}
@@ -380,26 +427,7 @@ function postProcess(data) {
     groups.push({ names: [name], files: [...files].sort(), rules: { [name]: rules } })
   }
 
-  groups = mergePass(groups, forcedCond)
-  groups = mergePass(groups, overlapCond)
-
-  // ceiling: repeatedly merge the two smallest compatible groups
-  while (groups.length > MAX_GROUPS) {
-    groups.sort((a, b) => a.files.length - b.files.length)
-    let hit = false
-    for (let i = 0; i < groups.length && !hit; i++) {
-      for (let j = i + 1; j < groups.length; j++) {
-        if (compatible(groups[i], groups[j])) {
-          const merged = mergeGroups(groups[i], groups[j])
-          groups = groups.filter((_, k) => k !== i && k !== j)
-          groups.push(merged)
-          hit = true
-          break
-        }
-      }
-    }
-    if (!hit) break // no more compatible pair
-  }
+  groups = grouping === 'exact' ? exactGroups(groups) : mergedGroups(groups)
 
   const agentGroups = []
   const sortedGroups = [...groups].sort((a, b) =>
@@ -434,6 +462,7 @@ function postProcess(data) {
   }
 
   data.agent_groups = agentGroups
+  if (grouping === 'exact') data.max_parallel_agents = MAX_PARALLEL_AGENTS
   data.advisory = advisory
   data.diffs_truncated = truncated
   data.feedback = buildFeedback(constraints, advisory, groups)
@@ -449,6 +478,7 @@ function main(argv) {
   const root = git(['rev-parse', '--show-toplevel']).trim() || process.cwd()
   process.chdir(root)
   const CONSTRAINTS_DIR = constraintsDir()
+  const grouping = verifyGrouping()
 
   let sweep = false
   if (argv[0] === '--sweep') {
@@ -716,7 +746,7 @@ function main(argv) {
     }
   }
 
-  postProcess(out)
+  postProcess(out, grouping)
 
   process.stdout.write(JSON.stringify(out, null, 1) + '\n')
   return 0

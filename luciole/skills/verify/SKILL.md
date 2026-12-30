@@ -58,7 +58,7 @@ Exit early: `"error":"no_files"` → report "No files to check". Zero constraint
 
 For each `agent_groups` entry:
 - `inline_eligible: true` → verify inline yourself (diffs first, Read only for whole-file context). Spawn cost exceeds verification cost on these.
-- otherwise → ONE `luciole:checker` agent (plugin-qualified: the short name is ambiguous once other plugins are installed). Pass file PATHS only — the agent reads them itself. Dispatch ALL agents in a SINGLE message (parallel), after inline groups are done.
+- otherwise → ONE `luciole:checker` agent (plugin-qualified: the short name is ambiguous once other plugins are installed). Pass file PATHS only — the agent reads them itself. Dispatch ALL agents in a SINGLE message (parallel), after inline groups are done. Exception: when the output has `max_parallel_agents`, send at most that many per message and wait for them before the next message, until every group is done.
 
 Agent prompt (compact, paste `rules` and `files` verbatim):
 
@@ -113,6 +113,7 @@ inventing constraint violations.
 - **`rules`** — the measurement `rule-stats` reads, written on **every run, passing or failing** (recording only failing runs would bias the sample; it is the only source that can say "this rule found nothing for N runs"). Built from `feedback[]`:
   - Copy every row **verbatim** — `rule` ids and `text` included, no paraphrase, no reordering, no row dropped. Static rows are complete already.
   - On each completely checked semantic row, set `verdict` to one of `pass` (checked, clean), `fail` (checked, violated — set `hits` to the number of files in violation), `n/a` (rule not applicable to these files), `false-positive` (the rule fired but the finding is unfounded — set `hits` and add `"reason":"…"`, one sentence).
+  - A rule may appear in several groups: combine them into its single row — `fail` if any group violates it (`hits` = total files in violation), `n/a` only if every group says so.
   - If a rule's population was not completely checked because of a verification error, keep `verdict: null, hits: null` and add a `reason`. Do not substitute `pass` or `n/a`: `rule-stats lint` must flag the incomplete measurement and must not count it as a clean observation.
   - Degraded no-Agent mode included: you verified the rules inline, so you have the verdicts.
 

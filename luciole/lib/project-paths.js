@@ -30,6 +30,16 @@ function verifyEngine(env = process.env, cwd = process.cwd()) {
   return validateVerifyEngine(found.value, `${found.configPath}: QUALITY_VERIFY_ENGINE`)
 }
 
+// How semantic rules are grouped for the agents: "merged" (default) or "exact".
+function verifyGrouping(env = process.env, cwd = process.cwd()) {
+  const name = 'QUALITY_VERIFY_GROUPING'
+  const fromEnvironment = env[name]?.trim()
+  const config = fromEnvironment ? null : readProjectConfig(cwd)
+  const value = fromEnvironment || (config && configValue(config, name)?.value) || 'merged'
+  if (!['merged', 'exact'].includes(value)) throw new Error(`${name} must be "merged" or "exact", got "${value}"`)
+  return value
+}
+
 function validateVerifyEngine(configured, source) {
   if (!['agent', 'jev'].includes(configured)) {
     throw new Error(`${source} must be "agent" or "jev", got "${configured}"`)
@@ -102,4 +112,4 @@ function constraintsDir(env = process.env, cwd = process.cwd()) {
   return path.join(codeDir(env, cwd), 'constraints')
 }
 
-module.exports = { CONFIG_FILE, DEFAULT_QUALITY_ROOT, LOCAL_CONFIG_FILE, codeDir, constraintsDir, onboardDir, qualityRoot, verifyEngine }
+module.exports = { CONFIG_FILE, DEFAULT_QUALITY_ROOT, LOCAL_CONFIG_FILE, codeDir, constraintsDir, onboardDir, qualityRoot, verifyEngine, verifyGrouping }

@@ -998,6 +998,94 @@ paths:
   assert.deepEqual(merged[0].files, ['toolsA/console', 'toolsB/console'])
 })
 
+// One set of constraints, both groupings: overlap (audit/controller), forced pair
+// (command/handler), cap (more than 5 groups), cross-cutting rules (php-wide, i18n).
+function makeGroupingRepo() {
+  const globs = {
+    controller: ['src/Controller/*.php'],
+    entity: ['src/Entity/*.php'],
+    command: ['src/Message/*.php'],
+    handler: ['src/Message/*Handler.php'],
+    enum: ['src/Enum/*.php'],
+    form: ['src/Form/*.php'],
+    voter: ['src/Voter/*.php'],
+    page: ['templates/*.twig'],
+    audit: ['src/Controller/A*.php'],
+  }
+  const files = ['src/Controller/A.php', 'src/Controller/B.php', 'src/Entity/A.php', 'src/Message/A.php',
+    'src/Message/AHandler.php', 'src/Enum/A.php', 'src/Form/A.php', 'src/Voter/A.php', 'src/Kernel.php',
+    'templates/a.twig', 'translations/a.xlf']
+  const constraint = (name, paths) =>
+    `---\npaths:\n${paths.map((p) => `  - "${p}"\n`).join('')}---\n## Semantic Rules\n- MUST: rule of ${name}\n`
+  const { root } = makeTsRepo({
+    constraints: Object.fromEntries(Object.entries(globs).map(([n, p]) => [n, constraint(n, p)])),
+    files: Object.fromEntries(files.map((f) => [f, 'x\n'])),
+  })
+  const addCrossCutting = () => {
+    const dir = join(root, '.ia', 'quality', 'code', 'constraints')
+    writeFileSync(join(dir, 'php-wide.md'), constraint('php-wide', ['src/**/*.php']))
+    writeFileSync(join(dir, 'i18n.md'), constraint('i18n', ['src/**/*.php', 'templates/*.twig', 'translations/*.xlf']))
+  }
+  const groups = (env) => {
+    const res = run(root, files, env)
+    assert.equal(res.status, 0, res.stderr)
+    return JSON.parse(res.stdout)
+  }
+  return { root, files, addCrossCutting, groups }
+}
+
+const summary = (data) => data.agent_groups.map((g) => `${g.constraints.join('+')}: ${g.files.join(' ')}`)
+
+// Expected values captured from the 1.4.1 matcher, before the option existed.
+test('grouping: without the option, the output is the one of 1.4.1', () => {
+  const { addCrossCutting, groups } = makeGroupingRepo()
+  const env = { QUALITY_VERIFY_GROUPING: '' }
+  const before = groups(env)
+  assert.ok(!('max_parallel_agents' in before))
+  assert.deepEqual(summary(before), [
+    'audit+controller: src/Controller/A.php src/Controller/B.php',
+    'command+handler: src/Message/A.php src/Message/AHandler.php',
+    'entity+enum: src/Entity/A.php src/Enum/A.php',
+    'form+voter: src/Form/A.php src/Voter/A.php',
+    'page: templates/a.twig',
+  ])
+  addCrossCutting()
+  assert.deepEqual(summary(groups(env)), [
+    'audit+command+controller+entity+enum+form+handler+i18n+page+php-wide+voter: src/Controller/A.php src/Controller/B.php src/Entity/A.php src/Enum/A.php src/Form/A.php src/Kernel.php src/Message/A.php src/Message/AHandler.php src/Voter/A.php templates/a.twig translations/a.xlf',
+  ])
+})
+
+test('grouping: exact sends each file once, with exactly the rules that target it', () => {
+  const { root, files, addCrossCutting, groups } = makeGroupingRepo()
+  addCrossCutting()
+  writeFileSync(join(root, '.luciole.env'), 'QUALITY_ROOT=.ia/quality\nQUALITY_VERIFY_GROUPING=exact\n')
+  const data = groups()
+
+  assert.equal(data.max_parallel_agents, 5)
+  assert.deepEqual(data.agent_groups.flatMap((g) => g.files).sort(), [...files].sort())
+  for (const g of data.agent_groups) {
+    for (const f of g.files) {
+      const targeting = Object.keys(data.constraints).filter((n) => data.constraints[n].files.includes(f))
+      assert.deepEqual(g.constraints, targeting.sort(), f)
+    }
+    assert.equal(g.rules.length, g.constraints.length)
+    assert.equal(new Set(g.files.map((f) => f.split('.').pop())).size, 1, 'one file type per group')
+  }
+  // Files no specialized constraint targets are still checked, one group per type.
+  assert.ok(summary(data).includes('i18n+php-wide: src/Kernel.php'))
+  assert.ok(summary(data).includes('i18n: translations/a.xlf'))
+  // A rule spread over several groups still has a single row to verdict.
+  const row = data.feedback.filter((r) => r.constraint === 'php-wide')
+  assert.deepEqual(row.map((r) => r.files), [9])
+})
+
+test('grouping: an unknown value is refused, not silently ignored', () => {
+  const { root } = makeRepo()
+  const res = run(root, ['src/'], { QUALITY_VERIFY_GROUPING: 'exat' })
+  assert.notEqual(res.status, 0)
+  assert.match(res.stderr, /QUALITY_VERIFY_GROUPING must be "merged" or "exact", got "exat"/)
+})
+
 // The defect the gate fixes: the rule is true but conditional. Executed across its whole
 // glob, it accuses files it isn't aimed at — and the store ends up classifying it as a false
 // positive, and so getting it removed.
